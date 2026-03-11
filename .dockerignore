@@ -1,0 +1,20 @@
+# Docker
+target/
+.git/
+.github/
+.vscode/
+
+# Rust
+**/*.rs.bk
+# Cargo.lock is needed for reproducible builds and cargo-chef caching
+**/target/
+
+# Node/Web
+node_modules/
+.next/
+out/
+build/
+
+# Playground
+my_chain_spec.json
+output.txt

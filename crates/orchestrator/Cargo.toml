@@ -1,0 +1,39 @@
+[package]
+name = "orchestrator"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Web framework
+axum = "0.7.7"
+tokio = { version = "1.41", features = ["full"] }
+# K8s client
+kube = { version = "0.96.0", features = ["runtime", "derive"] }
+k8s-openapi = { version = "0.23.0", features = ["v1_30"] }
+# Serialization
+serde = { version = "1.0.214", features = ["derive"] }
+serde_json = "1.0.132"
+reqwest = { version = "0.12", features = ["json"] }
+hex = "0.4"
+uuid = { version = "1.11.0", features = ["v4", "serde"] }
+schemars = "0.8"
+
+# Env vars
+dotenvy = "0.15"
+
+# Logging
+tracing = "0.1.40"
+tracing-subscriber = { version = "0.3.18", features = ["env-filter"] }
+tower-http = { version = "0.6.1", features = ["cors"] }
+
+# OpenAPI/Swagger
+utoipa = { version = "5.4.0" }
+utoipa-swagger-ui = { version = "8.0.3", features = ["axum"] }
+
+# Substrate Utils
+subxt = "0.43"
+subxt-signer = { version = "0.43", features = ["sr25519", "subxt"] }
+sp-keyring = { git = "https://github.com/paritytech/polkadot-sdk", tag = "polkadot-v1.21.0" }
+sp-core = { git = "https://github.com/paritytech/polkadot-sdk", tag = "polkadot-v1.21.0" }
+sqlx = { version = "0.8.6", features = ["postgres", "runtime-tokio-rustls", "macros"] }
+sp-runtime.workspace = true

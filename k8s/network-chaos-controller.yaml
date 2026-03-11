@@ -1,0 +1,319 @@
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: network-chaos-controller
+  namespace: blockchain-playground
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: network-chaos-controller
+rules:
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: network-chaos-controller
+subjects:
+  - kind: ServiceAccount
+    name: network-chaos-controller
+    namespace: blockchain-playground
+roleRef:
+  kind: ClusterRole
+  name: network-chaos-controller
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: network-chaos-controller-script
+  namespace: blockchain-playground
+data:
+  controller.sh: |
+    #!/bin/bash
+    
+    set -e
+    
+    echo "========================================="
+    echo "Network Chaos Controller Starting..."
+    echo "========================================="
+    
+    NAMESPACE="${NAMESPACE:-blockchain-playground}"
+    STATE_FILE="/var/run/chaos-state.txt"
+    POLL_INTERVAL="${POLL_INTERVAL:-5}"
+    
+    # Initialize state file
+    touch "$STATE_FILE"
+    
+    echo "Watching for CiliumNetworkPolicy resources in namespace: $NAMESPACE"
+    echo "Checking every ${POLL_INTERVAL} seconds..."
+    echo ""
+    
+    # Function to get container PID using crictl
+    get_container_pid() {
+        local pod_name=$1
+        local container_id=$(kubectl get pod "$pod_name" -n "$NAMESPACE" -o jsonpath='{.status.containerStatuses[0].containerID}' 2>/dev/null | sed 's/containerd:\/\///')
+        
+        if [ -z "$container_id" ]; then
+            echo "ERROR: Could not get container ID for pod $pod_name" >&2
+            return 1
+        fi
+        
+        local pid=$(crictl inspect "$container_id" 2>/dev/null | jq -r '.info.pid // empty')
+        
+        if [ -z "$pid" ]; then
+            echo "ERROR: Could not get PID for container $container_id" >&2
+            return 1
+        fi
+        
+        echo "$pid"
+    }
+    
+    # Function to get primary network interface in container
+    get_primary_interface() {
+        local pid=$1
+        local iface=$(nsenter -t "$pid" -n ip route | grep default | awk '{print $5}' | head -n1)
+        
+        if [ -z "$iface" ]; then
+            echo "eth0"  # fallback
+        else
+            echo "$iface"
+        fi
+    }
+    
+    # Function to apply latency using tc
+    apply_latency() {
+        local pid=$1
+        local iface=$2
+        local latency_ms=$3
+        
+        echo "  Applying ${latency_ms}ms latency to interface $iface (PID: $pid)"
+        
+        # Remove existing qdisc if present
+        nsenter -t "$pid" -n tc qdisc del dev "$iface" root 2>/dev/null || true
+        
+        # Add netem qdisc with latency
+        nsenter -t "$pid" -n tc qdisc add dev "$iface" root netem delay "${latency_ms}ms"
+    }
+    
+    # Function to apply packet loss using tc
+    apply_packet_loss() {
+        local pid=$1
+        local iface=$2
+        local loss_percent=$3
+        
+        echo "  Applying ${loss_percent}% packet loss to interface $iface (PID: $pid)"
+        
+        # Remove existing qdisc if present
+        nsenter -t "$pid" -n tc qdisc del dev "$iface" root 2>/dev/null || true
+        
+        # Add netem qdisc with packet loss
+        nsenter -t "$pid" -n tc qdisc add dev "$iface" root netem loss "${loss_percent}%"
+    }
+    
+    # Function to remove tc rules
+    remove_tc_rules() {
+        local pid=$1
+        local iface=$2
+        
+        echo "  Removing tc rules from interface $iface (PID: $pid)"
+        nsenter -t "$pid" -n tc qdisc del dev "$iface" root 2>/dev/null || true
+    }
+    
+    # Function to process a single policy
+    process_policy() {
+        local policy_json=$1
+        
+        local policy_name=$(echo "$policy_json" | jq -r '.metadata.name')
+        local enabled=$(echo "$policy_json" | jq -r '.metadata.annotations["network.chaos/enabled"] // "false"')
+        
+        # Skip if not a chaos policy
+        if [ "$enabled" != "true" ]; then
+            return
+        fi
+        
+        local policy_type=$(echo "$policy_json" | jq -r '.metadata.labels["policy-type"] // empty')
+        local source_node=$(echo "$policy_json" | jq -r '.metadata.labels["source-node"] // empty')
+        local dest_node=$(echo "$policy_json" | jq -r '.metadata.labels["destination-node"] // empty')
+        
+        if [ -z "$source_node" ] || [ -z "$dest_node" ]; then
+            return
+        fi
+        
+        echo "Processing policy: $policy_name ($policy_type)"
+        echo "  Source: $source_node -> Destination: $dest_node"
+        
+        # Get source pod (first pod with matching label)
+        local source_pod=$(kubectl get pods -n "$NAMESPACE" -l "app=$source_node" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+        
+        if [ -z "$source_pod" ]; then
+            echo "  WARNING: Source pod for node $source_node not found, skipping"
+            return
+        fi
+        
+        # Check if we've already processed this policy
+        if grep -q "^${policy_name}:" "$STATE_FILE" 2>/dev/null; then
+            # Already applied, skip
+            return
+        fi
+        
+        # Get container PID
+        local pid=$(get_container_pid "$source_pod")
+        if [ -z "$pid" ]; then
+            echo "  ERROR: Could not get PID for pod $source_pod"
+            return
+        fi
+        
+        # Get network interface
+        local iface=$(get_primary_interface "$pid")
+        
+        # Apply tc rules based on policy type
+        case "$policy_type" in
+            latency)
+                local latency_ms=$(echo "$policy_json" | jq -r '.metadata.annotations["network.chaos/latency-ms"] // "100"')
+                apply_latency "$pid" "$iface" "$latency_ms"
+                ;;
+            packet-loss)
+                local loss_percent=$(echo "$policy_json" | jq -r '.metadata.annotations["network.chaos/packet-loss-percent"] // "20"')
+                apply_packet_loss "$pid" "$iface" "$loss_percent"
+                ;;
+            *)
+                echo "  Unknown policy type: $policy_type, skipping"
+                return
+                ;;
+        esac
+        
+        # Record in state file
+        echo "${policy_name}:${source_pod}:${pid}:${iface}" >> "$STATE_FILE"
+        echo "  ✓ Applied successfully"
+    }
+    
+    # Function to clean up deleted policies
+    cleanup_deleted_policies() {
+        # Get current policy names
+        local current_policies=$(kubectl get ciliumnetworkpolicies -n "$NAMESPACE" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
+        
+        # Read state file and check each entry
+        while IFS=: read -r policy_name pod_name pid iface; do
+            if [ -z "$policy_name" ]; then
+                continue
+            fi
+            
+            # Check if policy still exists
+            if ! echo "$current_policies" | grep -q "\b${policy_name}\b"; then
+                echo "Policy $policy_name deleted, cleaning up tc rules"
+                
+                # Try to remove tc rules (might fail if pod is gone)
+                if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then
+                    remove_tc_rules "$pid" "$iface" || true
+                fi
+                
+                # Remove from state file
+                sed -i "/^${policy_name}:/d" "$STATE_FILE"
+            fi
+        done < "$STATE_FILE"
+    }
+    
+    # Main loop
+    while true; do
+        # Get all CiliumNetworkPolicy resources
+        policies=$(kubectl get ciliumnetworkpolicies -n "$NAMESPACE" -o json 2>/dev/null || echo '{"items":[]}')
+        
+        # Process each policy
+        echo "$policies" | jq -c '.items[]' | while read -r policy; do
+            process_policy "$policy" || true
+        done
+        
+        # Cleanup deleted policies
+        cleanup_deleted_policies
+        
+        # Wait before next iteration
+        sleep "$POLL_INTERVAL"
+    done
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: network-chaos-controller
+  namespace: blockchain-playground
+  labels:
+    app: network-chaos-controller
+spec:
+  selector:
+    matchLabels:
+      app: network-chaos-controller
+  template:
+    metadata:
+      labels:
+        app: network-chaos-controller
+    spec:
+      serviceAccountName: network-chaos-controller
+      hostNetwork: true
+      hostPID: true
+      containers:
+      - name: controller
+        image: alpine:3.19
+        command:
+          - /bin/sh
+          - -c
+          - |
+            # Install required tools
+            apk add --no-cache bash curl jq iproute2 util-linux
+            
+            # Install kubectl
+            curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/arm64/kubectl"
+            chmod +x kubectl
+            mv kubectl /usr/local/bin/
+            
+            # Install crictl
+            VERSION="v1.28.0"
+            curl -L https://github.com/kubernetes-sigs/cri-tools/releases/download/$VERSION/crictl-$VERSION-linux-arm64.tar.gz --output crictl.tar.gz
+            tar zxvf crictl.tar.gz -C /usr/local/bin
+            rm -f crictl.tar.gz
+            
+            # Configure crictl to use containerd socket
+            cat > /etc/crictl.yaml <<EOF
+            runtime-endpoint: unix:///run/containerd/containerd.sock
+            image-endpoint: unix:///run/containerd/containerd.sock
+            timeout: 10
+            EOF
+            
+            # Run the controller
+            /scripts/controller.sh
+        env:
+          - name: NAMESPACE
+            value: "blockchain-playground"
+          - name: POLL_INTERVAL
+            value: "5"
+        securityContext:
+          privileged: true
+          capabilities:
+            add:
+              - NET_ADMIN
+              - SYS_ADMIN
+        volumeMounts:
+          - name: controller-script
+            mountPath: /scripts
+          - name: containerd-socket
+            mountPath: /run/containerd
+          - name: proc
+            mountPath: /host/proc
+            readOnly: true
+      volumes:
+        - name: controller-script
+          configMap:
+            name: network-chaos-controller-script
+            defaultMode: 0755
+        - name: containerd-socket
+          hostPath:
+            path: /run/containerd
+        - name: proc
+          hostPath:
+            path: /proc

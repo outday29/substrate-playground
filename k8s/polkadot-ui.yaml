@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: polkadot-ui
+  labels:
+    app: polkadot-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: polkadot-ui
+  template:
+    metadata:
+      labels:
+        app: polkadot-ui
+    spec:
+      containers:
+      - name: polkadot-ui
+        image: jacogr/polkadot-js-apps:latest
+        ports:
+        - containerPort: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: polkadot-ui
+spec:
+  selector:
+    app: polkadot-ui
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 80

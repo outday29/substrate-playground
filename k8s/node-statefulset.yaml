@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: substrate-node
+  labels:
+    app: substrate-node
+spec:
+  serviceName: "substrate-node"
+  replicas: 1
+  selector:
+    matchLabels:
+      app: substrate-node
+  template:
+    metadata:
+      labels:
+        app: substrate-node
+    spec:
+      containers:
+      - name: substrate-node
+        image: substrate-node:latest # To be built locally
+        imagePullPolicy: Never # For local development with 'kind'
+        ports:
+        - name: p2p
+          containerPort: 30333
+        - name: rpc
+          containerPort: 9944
+        - name: prometheus
+          containerPort: 9615
+        args:
+        - "--dev"
+        - "--port"
+        - "30333"
+        - "--rpc-port"
+        - "9944"
+        - "--prometheus-port"
+        - "9615"
+        - "--rpc-external"
+        - "--rpc-cors"
+        - "all"
+        - "--base-path"
+        - "/data"
+        volumeMounts:
+        - name: substrate-data
+          mountPath: /data
+  volumeClaimTemplates:
+  - metadata:
+      name: substrate-data
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 8Gi
