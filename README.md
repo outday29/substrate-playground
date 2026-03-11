@@ -3,6 +3,12 @@
 ## Overview
 `substrate_playground` is a personal project for learning how Substrate blockchain networks work. This project combines a custom Substrate node, a Rust orchestrator service for managing Substrate nodes, and a Next.js web interface to spin up new nodes, manage validators, inspect chain state, submit transactions, and experiment with network controls.
 
+## Demo
+
+[![Watch the demo](https://img.youtube.com/vi/dABi8lLxxE4/maxresdefault.jpg)](https://youtu.be/dABi8lLxxE4)
+
+3-minute walkthrough covering node creation, topology visualization, session key insertion, membership registration, transaction submission, chain-state inspection, and network partition simulation.
+
 ## What It Can Do
 
 - Launch, stop and delete Substrate nodes dynamically from the web UI.
